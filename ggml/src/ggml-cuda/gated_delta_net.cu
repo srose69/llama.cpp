@@ -1,5 +1,6 @@
 #include "gated_delta_net.cuh"
 #include "gated-delta-net-mma.cuh"
+#include "gated-delta-net-recurrent.cuh"
 #include "ggml-cuda/common.cuh"
 
 #include <cstdint>
@@ -491,6 +492,17 @@ static void ggml_cuda_op_gated_delta_net_impl(
         args.state_out = state_d;
         if (ggml_cuda_gdn_mma_launch(ctx.device, args, stream)) {
             return;
+        }
+        // with few heads the recurrent kernel has too few CTAs to fill the device (measured slower on 20 SMs at H=4)
+        const int nsm = ggml_cuda_info().devices[ctx.device].nsm;
+        if (!kda && !keep_rs && 2 * H * n_seqs >= nsm) {
+            const ggml_cuda_gdn_recurrent_args rec = {
+                q_d, k_d, v_d, g_d, b_d, s_d, dst_d, state_d,
+                S_v, H, neqk1, n_tokens, n_seqs, rq3, sq1, sq2, sq3, sv1, sv2, sv3, sb1, sb2, sb3,
+            };
+            if (ggml_cuda_gdn_recurrent_launch(rec, stream)) {
+                return;
+            }
         }
     } else if (!rep.keep && rep.st[0] == nullptr) {
         // the chunked kernels (not KDA) do not replay: replay the pending tokens into the state output, then
